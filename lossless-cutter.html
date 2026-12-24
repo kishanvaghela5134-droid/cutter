@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lossless Cutter</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;max-width:480px;margin:auto;padding:16px}
+input,button,a{box-sizing:border-box;width:100%;padding:12px;margin:6px 0 14px;font-size:16px;border-radius:8px;border:1px solid #444;background:#1c1c1c;color:#eee}
+button{background:#2e7d32;border:0}
+a{display:block;text-align:center;background:#1565c0;text-decoration:none}
+video{width:100%}
+</style>
+</head>
+<body>
+<h2>Lossless Cutter</h2>
+<input type="file" id="file" accept="video/*">
+<video id="preview" controls playsinline></video>
+<label>Start (HH:MM:SS)<input id="start" value="00:00:00"></label>
+<label>End (HH:MM:SS)<input id="end" value="00:00:30"></label>
+<button id="cut">Cut karo</button>
+<p id="status"></p>
+<div id="out"></div>
+
+<script type="module">
+// 1. ffmpeg.wasm CDN se
+const CDN = "https://cdn.jsdelivr.net/npm/@ffmpeg";
+const LIB = CDN + "/ffmpeg@0.12.10/dist/esm";
+const CORE = CDN + "/core@0.12.6/dist/esm";
+import { FFmpeg } from "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js";
+
+const $ = id => document.getElementById(id);
+const say = t => $("status").textContent = t;
+let ffmpeg, lastURL;
+
+// 2. Engine sirf pehli baar load hota hai (lagbhag 30 MB)
+async function load() {
+  if (ffmpeg) return;
+  const f = new FFmpeg();
+  const worker = URL.createObjectURL(new Blob([`import "${LIB}/worker.js";`], { type: "text/javascript" }));
+  await f.load({ classWorkerURL: worker, coreURL: CORE + "/ffmpeg-core.js", wasmURL: CORE + "/ffmpeg-core.wasm" });
+  ffmpeg = f;
+}
+
+// "01:02:03" -> seconds
+const secs = t => t.trim().split(":").reduce((a, v) => a * 60 + Number(v), 0);
+
+$("file").onchange = () => {
+  const file = $("file").files[0];
+  if (file) $("preview").src = URL.createObjectURL(file);
+};
+
+$("cut").onclick = async () => {
+  const file = $("file").files[0];
+  const s = secs($("start").value), e = secs($("end").value);
+  if (!file) return say("Pehle video choose karo");
+  if (!(s >= 0 && e > s)) return say("End time, start se bada hona chahiye");
+  $("cut").disabled = true;
+  $("out").innerHTML = "";
+  try {
+    say("Engine load ho raha hai...");
+    await load();
+    say("Cut ho raha hai...");
+    const ext = (file.name.split(".").pop() || "mp4").toLowerCase();
+    const out = "clip." + ext;
+    // 3. WORKERFS: badi file poori memory mein copy nahi hoti
+    await ffmpeg.createDir("/in").catch(() => {});
+    await ffmpeg.mount("WORKERFS", { blobs: [{ name: "input." + ext, data: file }] }, "/in");
+    // 4. -c copy = no re-encode, quality same
+    const code = await ffmpeg.exec(["-ss", String(s), "-i", "/in/input." + ext, "-t", String(e - s),
+      "-c", "copy", "-avoid_negative_ts", "make_zero", out]);
+    if (code !== 0) throw new Error("ffmpeg code " + code);
+    const data = await ffmpeg.readFile(out);
+    if (lastURL) URL.revokeObjectURL(lastURL);
+    lastURL = URL.createObjectURL(new Blob([data.buffer], { type: file.type || "video/mp4" }));
+    const a = document.createElement("a");
+    a.href = lastURL; a.download = out; a.textContent = "Clip save karo";
+    $("out").append(a);
+    await ffmpeg.deleteFile(out);
+    say("Ho gaya");
+  } catch (err) {
+    say("Error: " + (err.message || err));
+  } finally {
+    if (ffmpeg) await ffmpeg.unmount("/in").catch(() => {});
+    $("cut").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
